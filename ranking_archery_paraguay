@@ -1,0 +1,123 @@
+library(readxl)
+library(dplyr)
+library(lubridate)
+library(googlesheets4)
+
+cant_fecha <- 11
+top_puntaje <- 7
+minimotorneo <- round(0.5*cant_fecha)
+periodo <- "2025-12"
+
+df <- read_excel("resultados_finales_2025_archery_paraguay.xlsx") 
+saveRDS(df,"dfrankingfepta.rds")
+
+df %>% select(-ID,-Apellido,-Nombre) %>% glimpse()
+
+max_arqueros <- df %>% 
+  filter(torneo_completo==1) %>%
+  mutate(Atleta = paste(Nombre,Apellido)) %>% 
+           group_by(Atleta) %>%
+summarise(fecha_max =max(floor_date(as.Date(paste0(periodo,"-01")),"month"))
+, .groups ='drop')
+ 
+
+arqueros <- df %>%
+  filter(torneo_completo==1,Torneo_WA == "no") %>% 
+  mutate(Atleta = paste(Nombre,Apellido)) %>% 
+  arrange(fecha,Modalidad,desc(Puntaje),desc(Xy10),desc(SoloX)) %>% 
+  group_by(fecha,Modalidad) %>% 
+  mutate(clasificacion=row_number()) %>% 
+  rbind(
+  df %>%
+  filter(torneo_completo==1,Torneo_WA != "no") %>% 
+  mutate(Atleta = paste(Nombre,Apellido),
+         clasificacion=as.numeric(Torneo_WA)) ) %>% 
+  left_join(max_arqueros) %>% mutate(fecha_inicio=fecha_max - months(12),
+                                     fecha=as.Date(paste0(fecha,"-01")))
+
+arqueros %>% select(-ID,-Apellido,-Nombre,-Atleta) %>% glimpse()
+
+rankeable <- arqueros %>% filter(substr(periodo,1,4)==substr(as.character(fecha),1,4)) %>% 
+  group_by(Atleta) %>% 
+  summarise(participacion = n(), .groups ='drop') %>% 
+  filter(participacion >= minimotorneo)%>% 
+  select(Atleta,participacion)
+
+
+
+rank_comp <- arqueros %>% filter(Atleta %in% rankeable$Atleta) %>% 
+  filter(Cat_oficial==1,fecha >= fecha_inicio,torneo_completo==1) %>% 
+  mutate(comp1 = case_when(clasificacion==1 ~ 25,
+                           clasificacion==2 ~ 23,
+                           clasificacion==3 ~ 21,
+                           clasificacion==4 ~ 19,
+                           clasificacion==5 ~ 17,
+                           clasificacion==6 ~ 15,
+                           clasificacion==7 ~ 13,
+                           clasificacion==8 ~ 11,
+                           between(clasificacion,9,16) ~ 9,
+                           between(clasificacion,17,32) ~ 7,
+                           TRUE ~ 0),
+         comp2 = case_when(puesto_elimin==1 ~ 30,
+                           puesto_elimin==2 ~ 27,
+                           puesto_elimin==3 ~ 24,
+                           puesto_elimin==4 ~ 21,
+                           puesto_elimin==5 ~ 18,
+                           puesto_elimin==6 ~ 15,
+                           puesto_elimin==7 ~ 12,
+                           puesto_elimin==8 ~ 9,
+                           between(puesto_elimin,9,16) ~ 6,
+                           between(puesto_elimin,17,32) ~ 3,
+                           TRUE ~ 0),
+         suma_comp = comp1 + comp2) %>% 
+  arrange(Modalidad, Atleta, desc(suma_comp)) %>% 
+  group_by(Modalidad, Atleta) %>% 
+  mutate(mv=row_number()) %>% 
+  filter(mv <= top_puntaje) %>% 
+  group_by(Modalidad,Atleta) %>% summarise(total_comp12 = sum(suma_comp),
+                                           .groups ='drop') %>% 
+  left_join(rankeable) %>% 
+  arrange(Modalidad,desc(total_comp12),desc(participacion))
+
+rank_comp %>% group_by(Modalidad) %>% 
+  slice_max(order_by = total_comp12,n = 15) %>%
+  mutate(puesto=row_number()) %>% #select(-Atleta) %>% 
+  View("ranking")
+
+
+
+campeonato <- arqueros %>% filter(Atleta %in% rankeable$Atleta) %>% 
+  filter(substr(periodo,1,4)==substr(as.character(fecha),1,4)) %>%
+  mutate(comp2 = case_when(puesto_elimin==1 ~ 30,
+                           puesto_elimin==2 ~ 27,
+                           puesto_elimin==3 ~ 24,
+                           puesto_elimin==4 ~ 21,
+                           puesto_elimin==5 ~ 18,
+                           puesto_elimin==6 ~ 15,
+                           puesto_elimin==7 ~ 12,
+                           puesto_elimin==8 ~ 9,
+                           between(puesto_elimin,9,16) ~ 6,
+                           between(puesto_elimin,17,32) ~ 3,
+                           TRUE ~ 0)) %>%  
+  group_by(Modalidad,Atleta) %>% summarise(camp_nac = sum(comp2), .groups ='drop') %>% 
+  left_join(rankeable) %>% 
+  arrange(Modalidad,desc(camp_nac),desc(participacion))
+  
+
+campeonato %>% group_by(Modalidad) %>% 
+  slice_max(order_by = camp_nac,n = 4) %>%
+  mutate(puesto=row_number()) %>% #select(-Atleta) %>% 
+  View("Campeon")
+
+gs4_auth()
+(ss <- gs4_create("Ranking_FEPTA_2025_12", sheets = list(flowers = head(iris))))
+
+rank_comp %>% group_by(Modalidad) %>% 
+  slice_max(order_by = total_comp12,n = 15) %>%
+  mutate(puesto=row_number())%>%
+sheet_write(ss, sheet = "Ranking")
+
+campeonato %>% group_by(Modalidad) %>% 
+  slice_max(order_by = camp_nac,n = 4)%>%
+  mutate(puesto=row_number())%>%
+  sheet_write(ss, sheet = "Campeonato")
